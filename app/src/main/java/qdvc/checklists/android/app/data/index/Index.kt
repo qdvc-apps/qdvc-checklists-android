@@ -328,8 +328,9 @@ abstract class IndexDao {
 
     // --- rename fix-ups (mirroring what the on-disk rewrite did) ---------- //
 
-    // NB: parameters must not be named `new` — Room's codegen emits Java, where
-    // it is a reserved word, and the generated DAO then fails to compile.
+    // NB: parameters must not be named `new`. Room before 2.7 emitted Java, where
+    // it is a reserved word, and the generated DAO failed to compile. Room 2.7+
+    // emits Kotlin by default, but keep the rule so Java codegen stays possible.
 
     @Query(
         "UPDATE done_state SET checklistFolder = :newName " +

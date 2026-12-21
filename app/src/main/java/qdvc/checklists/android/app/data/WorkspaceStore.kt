@@ -88,7 +88,7 @@ class WorkspaceStore(
 ) {
     private val db = Room.databaseBuilder(
         context.applicationContext, IndexDatabase::class.java, "workspace-store.db"
-    ).fallbackToDestructiveMigration().build()
+    ).fallbackToDestructiveMigration(dropAllTables = true).build()
 
     private val dao = db.dao()
     private val locks = HashMap<String, Mutex>()

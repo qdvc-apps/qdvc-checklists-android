@@ -196,6 +196,11 @@ workspace against the published format.
 ./gradlew assembleDebug
 ```
 
+Toolchain: Gradle 9.9.4, Android Gradle Plugin 9.5.3 (with its built-in Kotlin
+support, so there is no separate `kotlin-android` plugin), Kotlin 2.4.21 (pinned
+through the Compose compiler plugin), KSP 2.3.14 and Room 2.8.5. Building needs
+JDK 17 or newer and SDK Build Tools 36.
+
 ## Tests
 
 Pure-Kotlin helpers (Markdown/frontmatter parsing, node-sequence naming, CSV,
