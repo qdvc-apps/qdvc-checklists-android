@@ -192,9 +192,31 @@ workspace against the published format.
 
 ## Build
 
+```sh
+scripts/build-app.sh             # build the debug APK
+scripts/build-app.sh --install   # build, install on your phone over Wi-Fi, and open it
 ```
-./gradlew assembleDebug
+
+`--install` uses wireless debugging (Android 11 or later). The first time, it
+walks you through pairing: on the phone, turn on Settings > Developer options >
+Wireless debugging, tap "Pair device with pairing code", and type the code the
+script asks for. After that, the phone is found on the network by itself
+whenever wireless debugging is on and both are on the same Wi-Fi. Reinstalling
+keeps the app's settings and its list of workspace folders. See
+`scripts/build-app.sh --help` for the other options (`--serial` for a USB phone
+or emulator, `--java-home`, `--pair`, `--no-launch`, `--clean`).
+The script finds the Android SDK and a JDK 17 or later (a full JDK with
+`javac`, not just a Java runtime): `JAVA_HOME` if that is one, otherwise
+Android Studio's bundled JDK, otherwise the newest JDK installed. To choose
+one yourself, pass `--java-home`; it takes priority over `JAVA_HOME`, and a
+folder that isn't a JDK 17+ is refused with the reason rather than replaced:
+
+```sh
+scripts/build-app.sh --install --java-home ~/android-studio/jbr
 ```
+
+It runs on macOS and Linux (including macOS's bash 3.2). Plain
+`./gradlew assembleDebug` still works too.
 
 Toolchain: Gradle 9.9.4, Android Gradle Plugin 9.5.3 (with its built-in Kotlin
 support, so there is no separate `kotlin-android` plugin), Kotlin 2.4.21 (pinned
