@@ -4,11 +4,19 @@
 # using Android's wireless debugging (Android 11 or later).
 #
 # Usage:
-#   scripts/build-app.sh                 Build the debug APK only.
+#   scripts/build-app.sh                 Build the APK only.
 #   scripts/build-app.sh --install       Build, install on your phone, and open it.
+#
+# What it builds: by default the "personal" build type, which is the release
+# code, not debuggable, signed with this computer's automatic debug key. On
+# GrapheneOS a debuggable build runs interpreted (it gets no ahead-of-time code
+# and there is no JIT), so the everyday build must not be debuggable. It
+# installs over a debug build and keeps the app's data. Use --debug for the
+# debuggable build when you need the debugger or Layout Inspector.
 #
 # Options:
 #   -i, --install       Install on a phone connected by wireless debugging.
+#   -d, --debug         Build the debuggable debug build instead of "personal".
 #   -s, --serial ID     Install on this device instead (an adb serial, or the
 #                       phone's IP:port from the Wireless debugging screen).
 #                       Use this for a USB phone or an emulator.
@@ -38,7 +46,8 @@ set -euo pipefail
 
 APP_ID="qdvc.checklists.android.app"
 ACTIVITY=".MainActivity"
-APK="app/build/outputs/apk/debug/app-debug.apk"
+# How long after opening the app to check that it's still running.
+CRASH_CHECK_SECONDS=4
 
 # Resolve this script's own path before changing directory, so --help can still
 # read it however the script was invoked (e.g. "bash build-app.sh" from scripts/).
@@ -65,10 +74,12 @@ FORCE_PAIR=0
 LAUNCH=1
 CLEAN=0
 JAVA_HOME_ARG=""
+VARIANT="personal"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         -i|--install) INSTALL=1 ;;
+        -d|--debug) VARIANT="debug" ;;
         -s|--serial)
             [ $# -ge 2 ] || die "$1 needs a device id or IP:port."
             SERIAL="$2"; INSTALL=1; shift ;;
@@ -290,14 +301,56 @@ fi
 
 [ -x ./gradlew ] || chmod +x ./gradlew 2>/dev/null || true
 
-say "Building the debug APK…"
-if [ "$CLEAN" -eq 1 ]; then
-    ./gradlew clean :app:assembleDebug
-else
-    ./gradlew :app:assembleDebug
+# The default build needs a "personal" build type in the app's build file.
+# Without one, Gradle would fail with the unhelpful "Task 'assemblePersonal' not
+# found", so say what to add instead.
+has_personal_build_type() {
+    local f
+    for f in app/build.gradle.kts app/build.gradle; do
+        if [ -f "$f" ] && grep -Eq 'create\("personal"\)|^[[:space:]]*personal[[:space:]]*\{' "$f"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ "$VARIANT" = "personal" ] && ! has_personal_build_type; then
+    die "This app has no \"personal\" build type, which this script builds by default.
+It's the release code, not debuggable, signed with this computer's debug key:
+on GrapheneOS a debuggable build runs interpreted. Add this inside
+android { buildTypes { … } } in app/build.gradle.kts:
+
+        create(\"personal\") {
+            initWith(getByName(\"release\"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName(\"debug\")
+            matchingFallbacks += listOf(\"release\")
+        }
+
+Or build the debuggable debug build for now with --debug."
 fi
 
-[ -f "$APK" ] || die "The build finished but $APK wasn't found."
+if [ "$VARIANT" = "personal" ]; then
+    TASK=":app:assemblePersonal"
+    say "Building the personal APK (release code, not debuggable, signed with this computer's debug key)…"
+else
+    TASK=":app:assembleDebug"
+    say "Building the debug APK (debuggable)…"
+fi
+if [ "$CLEAN" -eq 1 ]; then
+    ./gradlew clean "$TASK"
+else
+    ./gradlew "$TASK"
+fi
+
+# The newest APK the build wrote (normally app-personal.apk or app-debug.apk).
+APK_DIR="app/build/outputs/apk/$VARIANT"
+APK=""
+for f in "$APK_DIR"/*.apk; do
+    if [ -f "$f" ] && { [ -z "$APK" ] || [ "$f" -nt "$APK" ]; }; then APK="$f"; fi
+done
+[ -n "$APK" ] || die "The build finished but no APK was found in $APK_DIR."
 say "Built $APK"
 
 [ "$INSTALL" -eq 1 ] || exit 0
@@ -503,6 +556,15 @@ pick_device() {
 
 pick_device
 MODEL="$("$ADB" -s "$SERIAL" shell getprop ro.product.model 2>/dev/null | tr -d '\r' || true)"
+
+# A phone with the JIT turned off (GrapheneOS) runs a debuggable build interpreted.
+if [ "$VARIANT" = "debug" ] &&
+    [ "$("$ADB" -s "$SERIAL" shell getprop dalvik.vm.usejit 2>/dev/null | tr -d '\r' || true)" = "false" ]; then
+    warn "This phone has the Android runtime's JIT turned off (as GrapheneOS does), so
+the debug build will run interpreted there and feel slow. That's expected; judge
+speed from the default (personal) build, without --debug."
+fi
+
 say "Installing on ${MODEL:-$SERIAL} ($SERIAL)…"
 
 INSTALL_OUT="$("$ADB" -s "$SERIAL" install -r "$APK" 2>&1 || true)"
@@ -523,7 +585,28 @@ and run this script again." ;;
 esac
 
 if [ "$LAUNCH" -eq 1 ]; then
-    "$ADB" -s "$SERIAL" shell am start -n "$APP_ID/$ACTIVITY" >/dev/null 2>&1 ||
-        warn "Installed, but couldn't open the app."
+    # An app that crashes while starting just closes, with nothing on the phone to
+    # say why. So clear the phone's crash log, open the app, and if it isn't still
+    # running a few seconds later, show what the crash log caught.
+    "$ADB" -s "$SERIAL" logcat -b crash -c >/dev/null 2>&1 || true
+    START_OUT="$("$ADB" -s "$SERIAL" shell am start -n "$APP_ID/$ACTIVITY" 2>&1 || true)"
+    case "$START_OUT" in
+        *Error*|*Exception*)
+            printf '%s\n' "$START_OUT" >&2
+            warn "Installed, but couldn't open the app." ;;
+        *)
+            sleep "$CRASH_CHECK_SECONDS"
+            PID="$("$ADB" -s "$SERIAL" shell pidof "$APP_ID" 2>/dev/null | tr -d '\r' || true)"
+            if [ -z "$PID" ]; then
+                CRASH_LOG="$("$ADB" -s "$SERIAL" logcat -b crash -d 2>/dev/null | tr -d '\r' || true)"
+                if [ -n "$(printf '%s' "$CRASH_LOG" | grep -v '^--------- beginning of' || true)" ]; then
+                    printf '%s\n' "$CRASH_LOG" >&2
+                    die "The app closed within ${CRASH_CHECK_SECONDS} seconds of opening. The phone's crash log is above."
+                fi
+                die "The app closed within ${CRASH_CHECK_SECONDS} seconds of opening, but the phone's crash log
+is empty, so it wasn't a Java/Kotlin crash. If you closed it yourself, ignore
+this. Otherwise see: \"$ADB\" -s $SERIAL logcat -d"
+            fi ;;
+    esac
 fi
-say "Done."
+say "Done: the $VARIANT build is on ${MODEL:-$SERIAL}."

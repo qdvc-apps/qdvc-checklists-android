@@ -25,6 +25,22 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // What scripts/build-app.sh installs by default. Release code, not
+        // debuggable, so GrapheneOS compiles it ahead of time. A debuggable build
+        // gets no ahead-of-time code, and GrapheneOS has no JIT, so a debug build
+        // runs interpreted there (Cursed Knowledge: "On GrapheneOS, debug builds
+        // run interpreted"). Signed with this computer's automatic debug key, so it
+        // installs over a debug build and keeps the app's data. For your own
+        // phones only.
+        create("personal") {
+            initWith(getByName("release"))
+            // Not shrunk: only being non-debuggable matters here, and R8 brings its
+            // own risks (keep rules, unreadable crash logs).
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {
